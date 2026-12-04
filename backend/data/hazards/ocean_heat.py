@@ -10,12 +10,16 @@ The 5 km grid (3600 x 7200) is sampled every 20th pixel = a 1-degree grid, 180 x
 missing pixels come back null. The query is ~3.5 MB of JSON, so it runs at most once per TTL (data is daily),
 concurrent callers share one download, and the last good copy is served if NOAA is down.
 
+NOAA added Bleaching Alert Levels 3-5 to its scale in December 2023, but this dataset's metadata still documents
+values 0-4 only. Anything above 4 (up to 9) is therefore drawn as the top class instead of vanishing as "no data",
+and counted in counts.beyond_scale_cells so the live endpoint shows whether NOAA ever sends such values.
+
 Heat stress is drawn for the whole ocean, but coral reefs are a tiny part of it: a watch/warning cell says
 "the water here is hot enough to stress reefs if there are any", not "reefs here are bleaching".
 
 Response (no point items; the frontend paints the grids as colour washes):
     {layer, source, url, updated_at, data_date, stale, count: 0, items: [],
-     counts: {mean_anomaly_c, warm_pct, stressed_tropics_pct, alert_cells, ocean_cells},
+     counts: {mean_anomaly_c, warm_pct, stressed_tropics_pct, alert_cells, ocean_cells, beyond_scale_cells},
      anomaly:   {lat0, lon0, step: 2, rows: 90,  cols: 180, scale: 10, values: [[tenths of °C | null] per latitude row]},
      bleaching: {lat0, lon0, step: 1, rows: 180, cols: 360, values: ["0123.…" one string per latitude row]}}
 Rows run south -> north, columns west -> east from lon0 (cell centres). In `bleaching` each character is a
@@ -48,6 +52,8 @@ SINGLE_FLIGHT_SECONDS = 60                    # a second caller within this wind
 MAX_BYTES = 20_000_000
 MIN_ROWS = int(ROWS * COLS * 0.95)
 TROPICS = 30                                  # |lat| <= 30 is where reefs live
+SCALE_TOP = 4                                 # the dataset documents levels 0-4 (no stress .. alert level 2)
+BEYOND_SCALE_MAX = 9                          # 5-9: a newer, higher level than documented; anything else is junk
 
 _BOX = f"[(last)][(89.975):{STRIDE}:(-89.975)][(-179.975):{STRIDE}:(179.975)]"
 QUERY = f"CRW_SSTANOMALY{_BOX},CRW_BAA_7D_MAX{_BOX}"
@@ -56,8 +62,9 @@ NEEDED = ("time", "latitude", "longitude", "CRW_SSTANOMALY", "CRW_BAA_7D_MAX")
 
 
 def _level(value):
+    """The raw alert level 0..9 (whole numbers only), or None for fill values, junk and land."""
     v = num(value)
-    return int(v) if v is not None and v in (0, 1, 2, 3, 4) else None
+    return int(v) if v is not None and v == int(v) and 0 <= v <= BEYOND_SCALE_MAX else None
 
 
 def _anomaly(value):
@@ -129,7 +136,7 @@ def _downsample_anomaly(anomaly):
 def _stats(lat0, anomaly, level):
     num_w = den_w = 0.0
     warm = valid = 0
-    tropics = stressed = alert = ocean = 0
+    tropics = stressed = alert = ocean = beyond = 0
     for r in range(ROWS):
         lat = lat0 + r
         w = math.cos(math.radians(lat))
@@ -143,6 +150,7 @@ def _stats(lat0, anomaly, level):
             if b is not None:
                 ocean += 1
                 alert += b >= 3
+                beyond += b > SCALE_TOP
                 if abs(lat) <= TROPICS:
                     tropics += 1
                     stressed += b >= 1
@@ -152,6 +160,7 @@ def _stats(lat0, anomaly, level):
         "stressed_tropics_pct": round(100 * stressed / tropics, 1) if tropics else None,
         "alert_cells": alert,
         "ocean_cells": ocean,
+        "beyond_scale_cells": beyond,
     }
 
 
@@ -175,7 +184,7 @@ def _download():
                     "lon0": lon0,
                     "stats": _stats(lat0, anomaly, level),
                     "anomaly": _downsample_anomaly(anomaly),
-                    "bleaching": ["".join("." if v is None else str(v) for v in row) for row in level],
+                    "bleaching": ["".join("." if v is None else str(min(v, SCALE_TOP)) for v in row) for row in level],
                 }
             last_error = f"HTTP {r.status_code}"
             if r.status_code != 429 and r.status_code < 500:

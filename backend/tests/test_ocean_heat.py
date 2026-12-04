@@ -103,9 +103,26 @@ def test_rows_are_south_to_north_and_columns_west_to_east(monkeypatch):
 
 
 def test_missing_and_invalid_levels_become_dots(monkeypatch):
-    bad = {(10, 0): None, (10, 1): 5, (10, 2): 251, (10, 3): -5, (10, 4): "x", (10, 5): 2.5, (10, 6): 2, (10, 7): 0}
+    bad = {(10, 0): None, (10, 1): 10, (10, 2): 251, (10, 3): -5, (10, 4): "x", (10, 5): 2.5, (10, 6): 2, (10, 7): 0}
     monkeypatch.setattr(oh.requests, "get", fake_get(table(baa=bad)))
-    assert get_body()["bleaching"]["values"][10][:8] == "....." + "." + "20"
+    assert get_body()["bleaching"]["values"][10][:8] == "......" + "20"
+
+
+def test_levels_above_the_documented_scale_are_drawn_as_the_top_class_and_counted(monkeypatch):
+    # NOAA added Alert Levels 3-5 in Dec 2023; this dataset documents 0-4. Never let the worst cells vanish.
+    baa = {(10, 1): 5, (10, 2): 6, (10, 3): 7, (10, 4): 9, (10, 5): 10, (10, 6): 4, (10, 7): 3}
+    monkeypatch.setattr(oh.requests, "get", fake_get(table(baa=baa)))
+    body = get_body()
+    assert body["bleaching"]["values"][10][1:8] == "4444.43"      # 10 is junk, 5-9 show as the top class
+    c = body["counts"]
+    assert c["beyond_scale_cells"] == 4
+    assert c["alert_cells"] == 6                                   # 5, 6, 7, 9, 4 and 3 all count as alerts
+    assert c["ocean_cells"] == 64800 - 1
+
+
+def test_a_normal_grid_reports_no_cells_beyond_the_scale(monkeypatch):
+    monkeypatch.setattr(oh.requests, "get", fake_get(table(baa={(10, 1): 4, (10, 2): 3})))
+    assert get_body()["counts"]["beyond_scale_cells"] == 0
 
 
 def test_anomaly_is_averaged_over_valid_cells_of_each_block(monkeypatch):
